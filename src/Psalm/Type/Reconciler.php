@@ -800,6 +800,7 @@ class Reconciler
                         $existing_types,
                         $changed_var_ids,
                         $array_value_type,
+                        $asserts_offset_exists,
                     );
                 } elseif ($key !== '$this') {
                     foreach ($existing_types as $new_key => $_) {
@@ -3362,8 +3363,11 @@ class Reconciler
         if ($shape->fallback_params && $int_offset !== false) {
             $fallback = $shape->fallback_params[1];
             for ($x = 0; $x < $int_offset; $x++) {
+                // an offset that may not be set doesn't make the items before it set
                 $properties[$x] ??= $fallback->setPossiblyUndefined(
-                    $last_list_offset_set === null || $x > $last_list_offset_set,
+                    $last_list_offset_set === null
+                        || $x > $last_list_offset_set
+                        || (!$is_one_of_several_keys && !$offset_is_set),
                 );
             }
             ksort($properties);
@@ -3391,6 +3395,7 @@ class Reconciler
         array &$existing_types,
         array &$changed_var_ids,
         Union $result_type,
+        bool $offset_exists = false,
     ): void {
         $original_key_parts = $key_parts;
         array_pop($key_parts);
@@ -3454,36 +3459,30 @@ class Reconciler
                 foreach ($existing_types[$base_key]->getAtomicTypes() as $base_atomic_type) {
                     // the array that has the offset is the one the template is bound by
                     if ($base_atomic_type instanceof TTemplateParam && !$base_atomic_type->as->isMixed()) {
-                        $bound_types = [$base_key => $base_atomic_type->as];
-                        $bound_changed_var_ids = [];
-
-                        self::adjustTKeyedArrayType(
+                        $new_bound = self::getAdjustedBound(
                             $original_key_parts,
-                            $bound_types,
-                            $bound_changed_var_ids,
+                            $base_key,
+                            $base_atomic_type->as,
                             $result_type,
+                            $offset_exists,
                         );
 
-                        if ($bound_changed_var_ids === []) {
+                        if ($new_bound === null) {
                             continue;
                         }
 
                         $new_base_type = $existing_types[$base_key]->getBuilder()
-                            ->addType($base_atomic_type->replaceAs($bound_types[$base_key]))
+                            ->addType($base_atomic_type->replaceAs($new_bound))
                             ->freeze();
 
-                        $changed_var_ids[$base_key . '[' . $array_key . ']'] = true;
-
-                        if ($key_parts[count($key_parts) - 1] === ']') {
-                            self::adjustTKeyedArrayType(
-                                $key_parts,
-                                $existing_types,
-                                $changed_var_ids,
-                                $new_base_type,
-                            );
-                        }
-
-                        $existing_types[$base_key] = $new_base_type;
+                        self::setNarrowedArray(
+                            $key_parts,
+                            $existing_types,
+                            $changed_var_ids,
+                            $base_key . '[' . $array_key . ']',
+                            $new_base_type,
+                            self::getParentOffsetType($new_base_type, $result_type, $offset_exists),
+                        );
                         break;
                     }
 
@@ -3505,14 +3504,13 @@ class Reconciler
 
                         $new_base_type = $existing_types[$base_key];
 
-                        $offset_type = $base_atomic_type instanceof TKeyedArray
-                            && count($array_key_offsets) === 1
-                            && isset($base_atomic_type->properties[$array_key_offset])
-                            ? self::getNarrowedOffsetType(
-                                $base_atomic_type->properties[$array_key_offset],
-                                $result_type,
-                            )
-                            : $result_type;
+                        $offset_type = self::getAssertedOffsetType(
+                            $base_atomic_type,
+                            $array_key_offset,
+                            $result_type,
+                            $offset_exists,
+                            count($array_key_offsets) > 1,
+                        );
                         $offset_is_set = $offset_type === $result_type
                             ? $key_is_set
                             : !$offset_type->possibly_undefined && !$offset_type->isNever();
@@ -3524,13 +3522,15 @@ class Reconciler
                             && isset($base_atomic_type->properties[$array_key_offset])
                             && !$base_atomic_type->properties[$array_key_offset]->possibly_undefined;
 
-                        if ($base_atomic_type instanceof TArray) {
+                        if ($base_atomic_type instanceof TNonEmptyArray && $offset_type->possibly_undefined) {
+                            // a shape with only an optional offset could be empty: the array is kept
+                        } elseif ($base_atomic_type instanceof TArray) {
                             $fallback_key_type = $base_atomic_type->type_params[0];
                             $fallback_value_type = $base_atomic_type->type_params[1];
 
                             $base_atomic_type = TKeyedArray::make(
                                 [
-                                $array_key_offset => $result_type,
+                                $array_key_offset => $offset_type,
                                 ],
                                 null,
                                 $fallback_key_type->isNever() ? null : [$fallback_key_type, $fallback_value_type],
@@ -3569,23 +3569,109 @@ class Reconciler
                             ? Type::getNever()
                             : $new_base_type_builder->freeze();
 
-                        $changed_var_ids[$base_key . '[' . $array_key . ']'] = true;
-
-                        if ($key_parts[count($key_parts) - 1] === ']') {
-                            self::adjustTKeyedArrayType(
-                                $key_parts,
-                                $existing_types,
-                                $changed_var_ids,
-                                $new_base_type,
-                            );
-                        }
-
-                        $existing_types[$base_key] = $new_base_type;
+                        self::setNarrowedArray(
+                            $key_parts,
+                            $existing_types,
+                            $changed_var_ids,
+                            $base_key . '[' . $array_key . ']',
+                            $new_base_type,
+                            self::getParentOffsetType($new_base_type, $result_type, $offset_exists),
+                        );
                         break;
                     }
                 }
             }
         }
+    }
+
+    /**
+     * @param  string[]              $key_parts the path of the array
+     * @param  array<string, Union>  $existing_types
+     * @param  array<string, bool>   $changed_var_ids
+     */
+    private static function setNarrowedArray(
+        array $key_parts,
+        array &$existing_types,
+        array &$changed_var_ids,
+        string $offset_key,
+        Union $new_base_type,
+        Union $parent_offset_type,
+    ): void {
+        $changed_var_ids[$offset_key] = true;
+
+        if ($key_parts[count($key_parts) - 1] === ']') {
+            self::adjustTKeyedArrayType($key_parts, $existing_types, $changed_var_ids, $parent_offset_type);
+        }
+
+        $existing_types[implode('', $key_parts)] = $new_base_type;
+    }
+
+    /**
+     * The type an assertion on an offset gives to the array holding it. Reading an offset of a missing array gives
+     * null too: where the offset may be null, the array may be missing.
+     *
+     * @psalm-pure
+     */
+    private static function getParentOffsetType(Union $new_base_type, Union $result_type, bool $offset_exists): Union
+    {
+        if ($offset_exists || !self::mayHoldNull($result_type) || self::mayHoldNull($new_base_type)) {
+            return $new_base_type;
+        }
+
+        return $new_base_type->getBuilder()->addType(new TNull())->freeze();
+    }
+
+    /**
+     * The bound of a template with the offset narrowed, null when the bound is not an array the offset narrows
+     *
+     * @param string[] $key_parts
+     */
+    private static function getAdjustedBound(
+        array $key_parts,
+        string $base_key,
+        Union $bound,
+        Union $result_type,
+        bool $offset_exists,
+    ): ?Union {
+        $bound_types = [$base_key => $bound];
+        $bound_changed_var_ids = [];
+
+        self::adjustTKeyedArrayType($key_parts, $bound_types, $bound_changed_var_ids, $result_type, $offset_exists);
+
+        return $bound_changed_var_ids === [] ? null : $bound_types[$base_key];
+    }
+
+    /**
+     * The type an assertion gives to an offset of the array, from the type the array has there. When the offset can
+     * be one of several keys, which one is not known.
+     *
+     * @psalm-pure
+     */
+    private static function getAssertedOffsetType(
+        TKeyedArray|TArray|TClassStringMap $array,
+        int|string $offset,
+        Union $result_type,
+        bool $offset_exists,
+        bool $is_one_of_several_keys,
+    ): Union {
+        if ($is_one_of_several_keys) {
+            return $result_type;
+        }
+
+        if ($array instanceof TArray) {
+            $offset_type = $array->type_params[1]->setPossiblyUndefined(true);
+        } elseif ($array instanceof TKeyedArray && isset($array->properties[$offset])) {
+            $offset_type = $array->properties[$offset];
+        } elseif ($array instanceof TKeyedArray && $array->fallback_params) {
+            $offset_type = $array->fallback_params[1]->setPossiblyUndefined(true);
+        } else {
+            return $result_type;
+        }
+
+        return self::getNarrowedOffsetType(
+            $offset_exists ? $offset_type->setPossiblyUndefined(false) : $offset_type,
+            $result_type,
+        );
     }
 
     /**

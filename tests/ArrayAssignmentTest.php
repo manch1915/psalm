@@ -287,6 +287,52 @@ final class ArrayAssignmentTest extends TestCase
             ],
         ];
 
+        yield 'identical to null, offset of an item of a generic array' => [
+            '<?php
+                /** @param array<string, array<string, ?string>> $t */
+                function f(array $t): void {
+                    if ($t["a"]["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: array{a?: array{k?: null, ...<string, null|string>}, ...<string, array<string, null|string>>}'],
+        ];
+
+        yield 'identical to null, offset of an item of a generic array of nullable arrays' => [
+            '<?php
+                /** @param array<string, ?array<string, ?string>> $t */
+                function f(array $t): void {
+                    if ($t["a"]["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            [
+                '$t: array{a?: array{k?: null, ...<string, null|string>}|null, ...<string, array<string, null|string>|null>}',
+            ],
+        ];
+
+        yield 'identical to null, offset of an item a shape always has' => [
+            '<?php
+                /** @param array{a: array<string, ?string>} $t */
+                function f(array $t): void {
+                    if ($t["a"]["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: array{a: array{k?: null, ...<string, null|string>}}'],
+        ];
+
+        yield 'identical to null, offset of an item asserted to exist' => [
+            '<?php
+                /** @param array<string, array<string, ?string>> $t */
+                function f(array $t): void {
+                    if (array_key_exists("a", $t) && $t["a"]["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: array{a: array{k?: null, ...<string, null|string>}, ...<string, array<string, null|string>>}'],
+        ];
+
         yield 'identical to null, nullable offset' => [
             '<?php
                 /** @param array{a?: array{k: ?string, n: int}} $t */
@@ -344,6 +390,154 @@ final class ArrayAssignmentTest extends TestCase
                 '$t: array{k?: null}',
                 '$t: array{k: string}',
             ],
+        ];
+
+        yield 'identical to null, offset of a generic array' => [
+            '<?php
+                /** @param array<string, ?string> $t */
+                function f(array $t): void {
+                    if ($t["k"] === null) {
+                        /** @psalm-trace $t */;
+                        $first = array_key_first($t);
+                        /** @psalm-trace $first */;
+                    } else {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            [
+                '$t: array{k?: null, ...<string, null|string>}',
+                '$first: null|string',
+                '$t: array{k: string, ...<string, null|string>}',
+            ],
+        ];
+
+        yield 'identical to null, offset of a non-empty generic array' => [
+            '<?php
+                /** @param non-empty-array<string, ?string> $t */
+                function f(array $t): void {
+                    if ($t["k"] === null) {
+                        /** @psalm-trace $t */;
+                        $first = array_key_first($t);
+                        /** @psalm-trace $first */;
+                    }
+                }',
+            [
+                '$t: non-empty-array<string, null|string>',
+                '$first: string',
+            ],
+        ];
+
+        yield 'identical to null, offset of a non-empty list' => [
+            '<?php
+                /** @param non-empty-list<?int> $t */
+                function f(array $t): void {
+                    if ($t[2] === null) {
+                        /** @psalm-trace $t */;
+                        $first = array_key_first($t);
+                        /** @psalm-trace $first */;
+                    }
+                }',
+            [
+                '$t: list{0: int|null, 1?: int|null, 2?: null, ...<int|null>}',
+                '$first: int<0, max>',
+            ],
+        ];
+
+        yield 'identical to null, offset of a generic array asserted to exist' => [
+            '<?php
+                /** @param array<string, ?string> $t */
+                function f(array $t): void {
+                    if (array_key_exists("k", $t) && $t["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: array{k: null, ...<string, null|string>}'],
+        ];
+
+        yield 'identical to null, optional offset asserted to exist' => [
+            '<?php
+                /** @param array{k?: ?string, n: int} $t */
+                function f(array $t): void {
+                    if (array_key_exists("k", $t) && $t["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: array{k: null, n: int}'],
+        ];
+
+        yield 'identical to null, optional non-nullable offset asserted to exist' => [
+            '<?php
+                /** @param array{k?: string, n: int} $t */
+                function f(array $t): void {
+                    if (array_key_exists("k", $t) && $t["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: never'],
+        ];
+
+        yield 'identical to null, offset of the generic array a template is bound by' => [
+            '<?php
+                /**
+                 * @template T of array<string, ?string>
+                 * @param T $t
+                 */
+                function f(array $t): void {
+                    if (array_key_exists("k", $t) && $t["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                    if ($t["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            [
+                '$t: T:fn-f as array{k: null, ...<string, null|string>}',
+                '$t: T:fn-f as array{k?: null, ...<string, null|string>}',
+            ],
+        ];
+
+        yield 'identical to null, offset of the fallback of a shape' => [
+            '<?php
+                /** @param array{x?: int, ...<string, ?string>} $t */
+                function f(array $t): void {
+                    if ($t["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: array{k?: null, x?: int, ...<string, null|string>}'],
+        ];
+
+        yield 'identical to null, offset of a list' => [
+            '<?php
+                /** @param list<?int> $t */
+                function f(array $t): void {
+                    if ($t[2] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: list{0?: int|null, 1?: int|null, 2?: null, ...<int|null>}'],
+        ];
+
+        yield 'identical to null or a value, offset of a generic array' => [
+            '<?php
+                /** @param array<string, ?string> $t */
+                function f(array $t): void {
+                    if ($t["k"] === "x" || $t["k"] === null) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: array{k?: \'x\'|null, ...<string, null|string>}'],
+        ];
+
+        yield 'identical to a value, offset of a list' => [
+            '<?php
+                /** @param list<int> $t */
+                function f(array $t): void {
+                    if ($t[2] === 5) {
+                        /** @psalm-trace $t */;
+                    }
+                }',
+            ['$t: list{int, int, 5, ...<int>}'],
         ];
     }
 
