@@ -3522,8 +3522,12 @@ class Reconciler
                             && isset($base_atomic_type->properties[$array_key_offset])
                             && !$base_atomic_type->properties[$array_key_offset]->possibly_undefined;
 
-                        if ($base_atomic_type instanceof TNonEmptyArray && $offset_type->possibly_undefined) {
-                            // a shape with only an optional offset could be empty: the array is kept
+                        if ($base_atomic_type instanceof TNonEmptyArray
+                            && $offset_type->possibly_undefined
+                            && !$result_type->possibly_undefined
+                        ) {
+                            // the offset is optional only because it may be null: a shape with only an optional
+                            // offset could be empty, so the array is kept
                         } elseif ($base_atomic_type instanceof TArray) {
                             $fallback_key_type = $base_atomic_type->type_params[0];
                             $fallback_value_type = $base_atomic_type->type_params[1];
